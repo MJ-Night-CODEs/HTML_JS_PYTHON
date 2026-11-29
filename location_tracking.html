@@ -1,0 +1,136 @@
+<button id="toggle-track-btn" type="button">Request Permission & Start Tracking</button>
+<button id="stop-track-btn" type="button" disabled>Stop Tracking</button>
+<p id="status"></p>
+<div id="locality"></div>
+
+<script>
+  const toggleBtn = document.getElementById("toggle-track-btn");
+  const stopBtn = document.getElementById("stop-track-btn");
+  const statusEl = document.getElementById("status");
+  const localityEl = document.getElementById("locality");
+
+  let watchId = null;
+  let lastGeocodedKey = "";
+  let lastLookupTime = 0;
+
+  async function lookupLocality(lat, lon) {
+    // Avoid hammering the API: only look up if moved ~50m+ or >= 5 seconds passed
+    const roundedKey = `${lat.toFixed(3)},${lon.toFixed(3)}`;
+    const now = Date.now();
+    if (roundedKey === lastGeocodedKey && now - lastLookupTime < 15000) {
+      return;
+    }
+    if (now - lastLookupTime < 2500) {
+      return;
+    }
+
+    lastGeocodedKey = roundedKey;
+    lastLookupTime = now;
+
+    localityEl.textContent = "Resolving locality...";
+
+    try {
+      const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&addressdetails=1`;
+      const res = await fetch(url, {
+        headers: {
+          "Accept": "application/json",
+          "User-Agent": "LocationTrackerStudentApp/1.0"
+        }
+      });
+
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+
+      const data = await res.json();
+      const addr = data.address || {};
+
+      // Map common fields + fallbacks for finer administrative levels
+      const country = addr.country || "Unknown";
+      const province = addr.state || addr.region || "Unknown";
+      const district = addr.county || addr.district || addr.city || addr.town || "Unknown";
+      const cellOrSector = addr.suburb || addr.city_district || addr.quarter || "N/A";
+      const village = addr.village || addr.neighbourhood || addr.hamlet || addr.residential || "N/A";
+
+      localityEl.innerHTML = `
+        <strong>Country:</strong> ${country}<br>
+        <strong>Province / Region:</strong> ${province}<br>
+        <strong>District / Area:</strong> ${district}<br>
+        <strong>Cell / Sector / Suburb:</strong> ${cellOrSector}<br>
+        <strong>Village / Neighbourhood:</strong> ${village}<br>
+        <small>Full match: ${data.display_name || "N/A"}</small>
+      `;
+    } catch (err) {
+      localityEl.textContent = `Could not resolve locality: ${err.message}`;
+    }
+  }
+
+  async function startTracking() {
+    if (!("geolocation" in navigator)) {
+      statusEl.textContent = "Geolocation is not supported by this browser.";
+      return;
+    }
+
+    if (navigator.permissions && navigator.permissions.query) {
+      try {
+        const perm = await navigator.permissions.query({ name: "geolocation" });
+        if (perm.state === "denied") {
+          statusEl.textContent = "Location access is blocked in browser settings. Please enable it and try again.";
+          return;
+        }
+        statusEl.textContent =
+          perm.state === "prompt"
+            ? "Requesting location permission..."
+            : "Permission granted. Starting location tracking...";
+      } catch {
+        statusEl.textContent = "Requesting location permission...";
+      }
+    } else {
+      statusEl.textContent = "Requesting location permission...";
+    }
+
+    if (watchId !== null) return;
+
+    watchId = navigator.geolocation.watchPosition(
+      (position) => {
+        const { latitude, longitude, accuracy } = position.coords;
+        toggleBtn.disabled = true;
+        stopBtn.disabled = false;
+
+        statusEl.textContent =
+          `Tracking — Lat: ${latitude.toFixed(6)}, Lng: ${longitude.toFixed(6)} (±${Math.round(accuracy)}m)`;
+
+        lookupLocality(latitude, longitude);
+      },
+      (error) => {
+        stopTracking();
+        if (error.code === error.PERMISSION_DENIED) {
+          statusEl.textContent = "Location permission was denied.";
+        } else if (error.code === error.POSITION_UNAVAILABLE) {
+          statusEl.textContent = "Location information is unavailable.";
+        } else if (error.code === error.TIMEOUT) {
+          statusEl.textContent = "Location request timed out.";
+        } else {
+          statusEl.textContent = "Could not track location.";
+        }
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: 15000,
+        maximumAge: 0
+      }
+    );
+  }
+
+  function stopTracking() {
+    if (watchId !== null) {
+      navigator.geolocation.clearWatch(watchId);
+      watchId = null;
+    }
+    toggleBtn.disabled = false;
+    stopBtn.disabled = true;
+  }
+
+  toggleBtn.addEventListener("click", startTracking);
+  stopBtn.addEventListener("click", stopTracking);
+</script>
